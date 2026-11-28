@@ -379,6 +379,8 @@ function migra(d) {
   d.impostazioni.orari = Object.assign({}, MOMENTI_DEF, d.impostazioni.orari || {});
   // v1.5: Mattina → Colazione, Sera → Cena
   for (const t of d.terapie) if (t.schema && Array.isArray(t.schema.momenti)) t.schema.momenti = [...new Set(t.schema.momenti.map(m => MOMENTI_VECCHI[m] || m))];
+  // v1.7.2: le variazioni di sola data venivano descritte come "senza validità dopo l'apertura"
+  for (const m of d.movimenti) if (m.tipo === 'variazione' && !m.det && typeof m.a === 'string' && m.a === m.da + " · senza validità dopo l'apertura") { m.a = m.da; m.det = 'date o dati della terapia aggiornati'; }
   impostaOrari(d.impostazioni.orari);
   return d;
 }
@@ -597,7 +599,7 @@ function movTesto(m, t) {
     case 'inventario': if (m.chiusi != null) return `Inventario: ${chiusoTxt(t, m.chiusi)}${m.apertoIl ? ` + 1 aperto il ${fmtD(parseData(m.apertoIl))}` : ''}<small>Differenza rispetto alla stima <span class="${Math.abs(m.diff) < .5 ? '' : m.diff > 0 ? 'pos' : 'neg'}">${Math.abs(m.diff) < .5 ? 'nessuna' : (m.diff > 0 ? '+' : '') + Math.round(m.diff) + ' gg'}</span></small>`;
       return `Inventario: contate ${fmtN(m.q)} ${u(m.q)}${m.pre ? ' prima della dose' : ''} <small>Stima ${fmtN(Math.max(0, m.stimaPrima))} · differenza <span class="${Math.abs(m.diff) < .01 ? '' : m.diff > 0 ? 'pos' : 'neg'}">${m.diff > 0 ? '+' : ''}${fmtN(m.diff)}</span></small>`;
     case 'correzione': return `Correzione <span class="${m.q > 0 ? 'pos' : 'neg'}">${m.q > 0 ? '+' : ''}${fmtN(m.q)}</span> ${u(m.q)}`;
-    case 'variazione': return `Terapia modificata<small>${esc(m.da)} → ${esc(m.a)}</small>`;
+    case 'variazione': return `Terapia modificata<small>${m.da !== m.a ? esc(m.da) + ' → ' + esc(m.a) : ''}${m.det ? (m.da !== m.a ? '<br>' : '') + esc(m.det) : ''}</small>`;
     case 'sospesa': return 'Terapia sospesa';
     case 'ripresa': return 'Terapia ripresa';
     case 'conclusa': return 'Terapia conclusa';
@@ -817,7 +819,7 @@ function vAltro() {
     <button class="set" data-a="reset"><div class="si" style="background:var(--red-soft);color:var(--red)">${ic('trash','s')}</div><div class="bx"><b style="color:var(--red)">Cancella tutti i dati</b><small>Persone, terapie e storico</small></div></button>
   </div>
   <input type="file" id="file-imp" accept="application/json,.json" hidden>
-  <p class="foot-note">Farmacia · v1.7.1<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
+  <p class="foot-note">Farmacia · v1.7.2<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
   return h;
 }
 
@@ -1133,13 +1135,21 @@ function formTerapia(t, pid) {
       toast('Terapia aggiunta');
     } else {
       const prima = firma(t), primaTxt = posologia(t);
+      const old = { inizio: t.inizio || null, fine: t.fine || null, apertura: t.apertura || null };
       if (t.stato === 'attiva') fissa(t, now);
       const wasA = modoApertura(t), Lold = wasA ? vitaConf(t) : null;
       const eqConf = wasA ? t.scortaBase / Lold : t.scortaBase / (t.unitaConf || 1);
       Object.assign(t, dati);
       const isA = modoApertura(t);
       if (wasA !== isA || (isA && Math.abs(vitaConf(t) - Lold) > 1e-6)) t.scortaBase = isA ? eqConf * vitaConf(t) : eqConf * t.unitaConf;
-      if (firma(t) !== prima) { let dopo = posologia(t); if (dopo === primaTxt) dopo += t.apertura ? ` · validità ${t.apertura} gg dall'apertura` : ' · senza validità dopo l\'apertura'; mov(t.id, 'variazione', { da: primaTxt, a: dopo }); }
+      if (firma(t) !== prima) {
+        const dt = x => x ? fmtD(parseData(x), true) : 'nessuna';
+        const det = [];
+        if (old.inizio !== (t.inizio || null)) det.push(`inizio: ${dt(old.inizio)} → ${dt(t.inizio)}`);
+        if (old.fine !== (t.fine || null)) det.push(`fine: ${dt(old.fine)} → ${dt(t.fine)}`);
+        if (old.apertura !== (t.apertura || null)) det.push(`validità dopo l'apertura: ${old.apertura ? old.apertura + ' gg' : 'nessuna'} → ${t.apertura ? t.apertura + ' gg' : 'nessuna'}`);
+        mov(t.id, 'variazione', { da: primaTxt, a: posologia(t), det: det.join(' · ') || null });
+      }
       toast('Modifiche salvate');
     }
     salva(); return true;
