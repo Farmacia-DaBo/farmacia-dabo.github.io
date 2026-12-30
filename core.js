@@ -130,7 +130,8 @@ function simula(t, s, now) {
 function dosiOggiPassate(t, now = Date.now()) {
   if (modoApertura(t) || !discreto(t) || t.stato !== 'attiva') return [];
   const { ini, fin } = limiti(t);
-  return eventiGiorno(t, new Date(oggi0(new Date(now)))).filter(([ts]) => ts <= now && ts >= ini && ts < fin);
+  // solo l'ultima: le dosi precedenti della giornata si considerano prese
+  return eventiGiorno(t, new Date(oggi0(new Date(now)))).filter(([ts]) => ts <= now && ts >= ini && ts < fin).slice(-1);
 }
 
 const RANK = { esaurito: 0, rosso: 1, giallo: 2, verde: 3, ok: 4, inattiva: 5 };

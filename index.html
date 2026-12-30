@@ -319,7 +319,11 @@ function preChip(t, now = Date.now(), on = false) {
   return `<button type="button" class="tg pre ${on ? 'on' : ''}" data-pre><span class="pck">${ic('check','s')}</span>Contato prima di prendere ${preTxt(ev)}</button>`;
 }
 function qtaOggiPassata(t, now = Date.now()) { return dosiOggiPassate(t, now).reduce((a, [, q]) => a + q, 0); }
-function giorniDa(iso) { return iso ? Math.max(0, Math.round((oggi0() - parseData(iso)) / DAY)) : 0; }
+/* Istante da cui far ripartire la scorta se la dose appena passata non era ancora stata presa */
+function basePre(t, now) { const ev = dosiOggiPassate(t, now); return ev.length ? ev[0][0] - 1 : now; }
+/* esaur = prima dose scoperta: l'ultimo giorno coperto è quello prima */
+function bastaTxt(esaur) { const u = oggi0(new Date(esaur)) - 1; return u < oggi0() ? 'manca già la dose di oggi' : 'basta fino al ' + fmtD(u); }
+function giorniDa(iso, now = Date.now()) { return iso ? Math.max(0, Math.round((oggi0(new Date(now)) - parseData(iso)) / DAY)) : 0; }
 function fmtD(ts, anno) { if (ts == null) return '–'; const d = new Date(ts); const o = { day: 'numeric', month: 'short' }; if (anno || d.getFullYear() !== new Date().getFullYear()) o.year = 'numeric'; return d.toLocaleDateString('it-IT', o).replace('.', ''); }
 function fmtDT(ts) { const d = new Date(ts); return fmtD(ts) + ' · ' + d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }); }
 function rel(ts) { const g = Math.round((oggi0(new Date(ts)) - oggi0()) / DAY); if (g === 0) return 'oggi'; if (g === 1) return 'domani'; if (g === -1) return 'ieri'; return g > 0 ? `tra ${g} giorni` : `${-g} giorni fa`; }
@@ -369,7 +373,7 @@ let db = null;
 let view = { name: 'home' };
 let stack = [];
 let filtro = 'tutti';
-let sheetOpen = false, ignorePop = 0, sheetOk = null;
+let sheetOpen = false, sheetOk = null;
 const selR = {};  // selezione riordino
 
 function nuovoDb() { return { versione: 1, persone: [], terapie: [], movimenti: [], impostazioni: impostazioniDefault() }; }
@@ -390,20 +394,31 @@ function salva() {
   saveTimer = setTimeout(() => IDB.set('stato', db).catch(e => toast('Errore di salvataggio: ' + e.message)), 80);
   aggiornaBadge();
 }
-function mov(tid, tipo, extra = {}) { db.movimenti.push(Object.assign({ id: uid(), tid, tipo, data: Date.now() }, extra)); }
+function mov(tid, tipo, extra = {}) { db.movimenti.push(Object.assign({ id: uid(), tid, tipo, data: Date.now() }, extra));
+  if (bozza && bozza.righe[tid] && ['carico', 'inventario', 'correzione', 'apertura', 'sospesa', 'ripresa', 'conclusa', 'riattivata'].includes(tipo)) {
+    delete bozza.righe[tid]; if (!Object.keys(bozza.righe).length) bozza = null; scriviBozza();
+  }
+}
 function fissa(t, now = Date.now()) { t.scortaBase = Math.max(0, stima(t, now)); t.dataBase = now; }
 
 /* ---------- navigazione ---------- */
 function push(v) { stack.push(view); view = v; history.pushState({ d: stack.length }, ''); render(); scrollTo(0, 0); }
 function tab(name) {
-  if (stack.length) { ignorePop++; history.go(-stack.length); stack = []; }
+  if (stack.length) { history.go(-stack.length); stack = []; }
   view = { name }; render(); scrollTo(0, 0);
 }
-addEventListener('popstate', () => {
-  if (ignorePop > 0) { ignorePop--; return; }
-  if (sheetOpen) { chiudiSheet(true); return; }
-  if (stack.length) { view = stack.pop(); render(); }
+/* Ogni voce della cronologia porta la sua profondità: l'app si riallinea a quella, senza contatori da tenere in pari */
+function profondita() { return stack.length + (sheetOpen ? 1 : 0); }
+addEventListener('popstate', e => {
+  const dest = (e.state && e.state.d) || 0;
+  if (dest > profondita()) { history.go(profondita() - dest); return; }
+  if (sheetOpen && dest <= stack.length) chiudiSheet(true);
+  if (stack.length > dest) { while (stack.length > dest) view = stack.pop(); render(); }
 });
+/* Attende che un "indietro" già richiesto sia concluso */
+function attendiNav() {
+  return new Promise(r => { const t = setTimeout(fine, 400); function fine() { clearTimeout(t); removeEventListener('popstate', fine); r(); } addEventListener('popstate', fine); });
+}
 
 /* ---------- tema ---------- */
 function applicaTema() {
@@ -452,7 +467,7 @@ function medCard(t, a, showPers = true) {
     else if (a.livello === 'giallo') tags.push(`<span class="tag amber">Ricetta entro ${fmtD(a.entro)}</span>`);
   }
   const sub = t.stato === 'attiva' && a.rate > 0 && !a.copreFine && a.esaurimento
-    ? `basta fino al ${fmtD(a.esaurimento - 1)}`
+    ? bastaTxt(a.esaurimento)
     : t.stato === 'conclusa' ? `${fmtD(parseData(t.inizio))} → ${t.fine ? fmtD(parseData(t.fine)) : '–'}`
     : scortaTxt(t, a.stima);
   return `<button class="med lv-${a.livello}" data-a="apriTerapia" data-id="${t.id}">
@@ -487,7 +502,7 @@ function vHome() {
   if (urg.length) {
     h += `<button class="hero warn" data-a="tab" data-id="riordino"><div class="hi">${ic('alert')}</div><div><b>${urg.length === 1 ? '1 farmaco da riordinare' : urg.length + ' farmaci da riordinare'}</b><span>${esc(urg.slice(0, 2).map(x => x.t.nome).join(', '))}${urg.length > 2 ? '…' : ''} · apri la lista per il medico</span></div></button>`;
   } else {
-    h += `<div class="hero"><div class="hi">${ic('shield')}</div><div><b>Scorte sotto controllo</b><span>${prossimo ? `Il primo a finire: ${esc(prossimo.t.nome)}, basta fino al ${fmtD(prossimo.a.esaurimento - 1)}` : 'Nessun farmaco in esaurimento'}</span></div></div>`;
+    h += `<div class="hero"><div class="hi">${ic('shield')}</div><div><b>Scorte sotto controllo</b><span>${prossimo ? `Il primo a finire: ${esc(prossimo.t.nome)}, ${bastaTxt(prossimo.a.esaurimento)}` : 'Nessun farmaco in esaurimento'}</span></div></div>`;
   }
   h += `<div class="tiles">
     <div class="tile"><b>${attive.length}</b><span>terapie attive</span></div>
@@ -631,7 +646,7 @@ function vTerapia() {
     <div class="stat"><span>Giorni di copertura</span><b>${t.stato !== 'attiva' ? '—' : ggTxt(a.giorni)}</b><small>1 ${contenitore(t, 1)} = ${Math.floor(fi.L)} gg${ru > 0 && t.unitaConf / ru < t.apertura ? ' (finisce prima della validità)' : ''}</small></div>`; })() : `
     <div class="stat"><span>Scorta stimata</span><b>${fmtQ(a.stima)} <small>${esc(unita(t, a.stima))}</small></b>${conf != null ? `<small>≈ ${fmtN(Math.max(0, Math.floor(conf * 10) / 10))} confezioni</small>` : ''}</div>
     <div class="stat"><span>Giorni di copertura</span><b>${t.stato !== 'attiva' ? '—' : a.rate ? ggTxt(a.giorni) : '—'}</b><small>${a.rate ? fmtN(a.rate) + ' ' + esc(unita(t, a.rate)) + ' al giorno' : 'consumo non fisso'}</small></div>`}
-    <div class="stat"><span>Basta fino al</span><b>${t.stato === 'attiva' && a.esaurimento && !a.copreFine ? fmtD(a.esaurimento - 1) : '—'}</b><small>${t.stato === 'attiva' && a.esaurimento && !a.copreFine ? 'senza dal ' + fmtD(a.esaurimento) : a.copreFine ? 'copre la terapia' : ''}</small></div>
+    <div class="stat"><span>Basta fino al</span><b>${t.stato === 'attiva' && a.esaurimento && !a.copreFine ? (oggi0(new Date(a.esaurimento)) <= oggi0() ? 'Finito' : fmtD(oggi0(new Date(a.esaurimento)) - 1)) : '—'}</b><small>${t.stato === 'attiva' && a.esaurimento && !a.copreFine ? 'senza dal ' + fmtD(a.esaurimento) : a.copreFine ? 'copre la terapia' : ''}</small></div>
     <div class="stat"><span>Chiedi la ricetta entro</span><b style="${a.entro && a.entro < Date.now() ? 'color:var(--red)' : ''}">${t.stato === 'attiva' && a.entro && !a.copreFine ? (a.entro < Date.now() ? 'Subito' : fmtD(a.entro)) : '—'}</b><small>${a.soglia} giorni di anticipo</small></div></div>`;
 
   // azioni
@@ -702,7 +717,7 @@ function vRiordino() {
       h += `<div class="rows"><div class="grp-h"><div class="gi">${ic('steth','s')}</div><b>${esc(med)}</b><span class="muted" style="font-size:13px">${list.length}</span></div>` +
         list.map(x => {
           const p = persona(x.t.pid); const s = selR[x.t.id];
-          const quando = x.a.livello === 'esaurito' ? '<span class="neg">esaurito</span>' : x.a.rate && x.a.esaurimento ? `basta fino al ${fmtD(x.a.esaurimento - 1)}` : `restano ${fmtQ(x.a.stima)}`;
+          const quando = x.a.livello === 'esaurito' ? '<span class="neg">esaurito</span>' : x.a.rate && x.a.esaurimento ? bastaTxt(x.a.esaurimento) : `restano ${fmtQ(x.a.stima)}`;
           return `<div class="ri"><button class="ck ${s.sel ? 'on' : ''}" data-a="selR" data-id="${x.t.id}">${ic('check')}</button>
             <div class="bx"><div class="nm">${esc(x.t.nome)} ${x.t.dosaggio ? `<span class="muted" style="font-weight:400">${esc(x.t.dosaggio)}</span>` : ''}</div>
             <div class="ds">${p ? esc(p.nome) + ' · ' : ''}${quando}${(() => { const pi = statoPiano(x.t); return pi && pi.livello !== 'ok' && pi.livello !== 'giallo' ? ` · <span class="neg">piano ${pi.gg < 0 ? 'scaduto' : 'scade ' + fmtD(pi.scad)}</span>` : ''; })()}</div></div>
@@ -750,13 +765,13 @@ function vInventario() {
   const nb = bozzaN();
   if (nb) h += `<div class="banner blue" style="margin-top:12px"><div class="bi">${ic('check')}</div><div class="bx"><b>Inventario in corso</b><span class="muted">${nb} ${nb === 1 ? 'farmaco compilato' : 'farmaci compilati'}, salvati in automatico alle ${new Date(bozza.ts).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}${oggi0(new Date(bozza.ts)) !== oggi0() ? ' del ' + fmtD(bozza.ts) : ''}. Puoi uscire e riprendere quando vuoi.</span></div><button class="btn sm ghost" data-a="svuotaBozza">Ricomincia</button></div>`;
   h += `<div class="sec">Da contare <small>${ord.length}</small></div><div class="stack" id="inv-list">` + ord.map(t => {
-    const p = persona(t.pid); const s = stima(t, now); const b = (bozza && bozza.righe[t.id]) || {};
+    const p = persona(t.pid); const s = stima(t, now); const b = (bozza && bozza.righe[t.id]) || {}; const tc = contoTs(t.id);
     return `<div class="inv" data-tid="${t.id}"><div class="inv-top"><div><div class="nm">${esc(t.nome)} ${t.dosaggio ? `<span class="muted" style="font-weight:400;font-size:13px">${esc(t.dosaggio)}</span>` : ''}</div>
       <div class="ds">${p ? esc(p.nome) + ' · ' : ''}stima ${scortaTxt(t, s)}${t.stato === 'sospesa' ? ' · sospesa' : ''}</div></div><span class="tag" data-diff>—</span></div>
       ${modoApertura(t) ? `<div class="inv-in2"><input class="inp" inputmode="numeric" placeholder="0" data-c value="${esc(b.c || '')}"><input class="inp" type="date" data-o value="${esc(b.o || '')}"></div>
       <div class="inv-lb2"><span>${flacone(t) ? 'flaconi chiusi' : 'confezioni chiuse'}</span><span>${flacone(t) ? 'aperto' : 'aperta'} il (vuoto se nessuno)</span></div><div data-tot hidden></div></div>`
       : `<div class="inv-in"><input class="inp" inputmode="numeric" placeholder="0" data-c value="${esc(b.c || '')}"><span>× ${fmtN(t.unitaConf || 1)} +</span><input class="inp" inputmode="decimal" placeholder="0" data-s value="${esc(b.s || '')}"><span>=</span><div class="eq" data-tot>—</div></div>
-      <div class="inv-lb"><span>confezioni</span><span></span><span>sfuse</span><span></span><span>${esc(FORME[t.forma]?.p || 'unità')}</span></div>${preChip(t, now, !!b.pre)}</div>`}`;
+      <div class="inv-lb"><span>confezioni</span><span></span><span>sfuse</span><span></span><span>${esc(FORME[t.forma]?.p || 'unità')}</span></div>${preChip(t, tc, !!b.pre)}</div>`}`;
   }).join('') + `</div><button class="btn block" style="margin-top:14px" data-a="salvaInventario">${ic('check')} Salva inventario</button>`;
 
   // storico
@@ -772,17 +787,19 @@ function vInventario() {
   }
   return h;
 }
-function contaApertura(t, c, o) {
+/* Momento a cui si riferisce il conteggio di una riga (la bozza può essere salvata ore o giorni dopo) */
+function contoTs(id) { return (bozza && bozza.righe[id] && bozza.righe[id].ts) || Date.now(); }
+function contaApertura(t, c, o, now = Date.now()) {
   const L = vitaConf(t);
-  return (c || 0) * L + (o ? Math.max(0, L - giorniDa(o)) : 0);
+  return (c || 0) * L + (o ? Math.max(0, L - giorniDa(o, now)) : 0);
 }
 function invRow(el) {
   const t = terapia(el.dataset.tid); const dg = el.querySelector('[data-diff]'); const tot = el.querySelector('[data-tot]');
-  const c = num(el.querySelector('[data-c]').value);
+  const c = num(el.querySelector('[data-c]').value); const ts = contoTs(t.id);
   if (modoApertura(t)) {
     const o = el.querySelector('[data-o]').value || null;
     if (c == null && !o) { dg.className = 'tag'; dg.textContent = '—'; return null; }
-    const q = contaApertura(t, c, o); const d = q - Math.max(0, stima(t)); const same = Math.abs(d) < 1;
+    const q = contaApertura(t, c, o, ts); const d = q - Math.max(0, stima(t, ts)); const same = Math.abs(d) < 1;
     dg.className = 'tag ' + (same ? 'green' : d > 0 ? 'blue' : 'red');
     dg.textContent = same ? 'Torna' : (d > 0 ? '+' : '') + Math.round(d) + ' gg';
     el._extra = { chiusi: c || 0, apertoIl: o };
@@ -792,7 +809,7 @@ function invRow(el) {
   el._pre = !!el.querySelector('[data-pre].on');
   if (c == null && s == null) { tot.textContent = '—'; dg.className = 'tag'; dg.textContent = '—'; return null; }
   const q = (c || 0) * (t.unitaConf || 1) + (s || 0);
-  const d = q - (el._pre ? qtaOggiPassata(t) : 0) - Math.max(0, stima(t));
+  const d = q - (el._pre ? qtaOggiPassata(t, ts) : 0) - Math.max(0, stima(t, ts));
   tot.textContent = fmtN(q);
   const same = Math.abs(d) < .25;
   dg.className = 'tag ' + (same ? 'green' : d > 0 ? 'blue' : 'red');
@@ -823,7 +840,7 @@ function vAltro() {
     <button class="set" data-a="reset"><div class="si" style="background:var(--red-soft);color:var(--red)">${ic('trash','s')}</div><div class="bx"><b style="color:var(--red)">Cancella tutti i dati</b><small>Persone, terapie e storico</small></div></button>
   </div>
   <input type="file" id="file-imp" accept="application/json,.json" hidden>
-  <p class="foot-note">Farmacia · v1.8.1<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
+  <p class="foot-note">Farmacia · v1.8.2<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
   return h;
 }
 
@@ -904,9 +921,9 @@ const GUIDA = [
   ['count', 'Inventario', `
     <p>Ogni tanto conta quello che c'è davvero in casa: confezioni intere e unità sfuse. L'app te lo ricorda periodicamente.</p>
     <p>L'app mostra subito la differenza rispetto alla stima: <span class="tag green">Torna</span>, <span class="tag blue">+ in più</span> o <span class="tag red">− in meno</span>. Quando salvi, riparte dai numeri contati.</p>
-    <p>Puoi interrompere quando vuoi: quello che scrivi viene <b>salvato in automatico</b>, anche se lo schermo si spegne o chiudi l'app, e lo ritrovi alla riapertura (in Oggi compare "Inventario lasciato a metà"). Le scorte cambiano solo quando premi <b>Salva inventario</b>. <b>Ricomincia</b> cancella i conteggi non salvati.</p>
+    <p>Puoi interrompere quando vuoi: quello che scrivi viene <b>salvato in automatico</b>, anche se lo schermo si spegne o chiudi l'app, e lo ritrovi alla riapertura (in Oggi compare "Inventario lasciato a metà"). Le scorte cambiano solo quando premi <b>Salva inventario</b>; ogni conteggio vale per l'ora in cui l'hai scritto, quindi puoi finire anche il giorno dopo. <b>Ricomincia</b> cancella i conteggi non salvati.</p>
     <p>Le righe lasciate <b>vuote vengono saltate</b>: puoi contare anche un solo farmaco. Per un farmaco solo c'è anche <b>Conta scorta</b> nella sua scheda.</p>
-    <p>Se conti <b>dopo l'orario di una dose che però non è ancora stata presa</b> (es. alle 21 per la pastiglia della sera), spunta <b>Contato prima di prendere la dose…</b>: la scorta scalerà anche quella. La stessa spunta c'è quando aggiungi un nuovo farmaco.</p>
+    <p>Se conti <b>dopo l'orario di una dose che però non è ancora stata presa</b> (es. alle 21 per la pastiglia della sera), spunta <b>Contato prima di prendere la dose…</b>: la scorta scalerà anche quella (solo l'ultima: le dosi precedenti della giornata si considerano prese). La stessa spunta c'è quando aggiungi un nuovo farmaco.</p>
     <p>Per piccoli aggiustamenti (una dose in più, una compressa persa) usa <b>Correggi</b>.</p>`],
   ['clip', 'Scheda terapie', `
     <p>Dalla pagina di una persona tocca l'icona <b>scheda</b> in alto: trovi il riepilogo con le terapie in corso (dosaggio, momenti, medico, piano terapeutico), quelle sospese, le concluse negli ultimi 6 mesi e le note, per esempio le allergie.</p>
@@ -944,17 +961,17 @@ function apriSheet(title, body, foot, onMount, sub) {
   nb.innerHTML = body; $('#sh-f').innerHTML = foot;
   $('#sh-b').scrollTop = 0;
   $('#sheet').hidden = false;
-  if (!sheetOpen) { history.pushState({ s: 1 }, ''); sheetOpen = true; }
+  if (!sheetOpen) { history.pushState({ d: stack.length + 1 }, ''); sheetOpen = true; }
   onMount && onMount();
 }
 function chiudiSheet(fromPop) {
   if (!sheetOpen) return;
   sheetOpen = false; sheetOk = null; $('#sheet').hidden = true; $('#sh-b').innerHTML = '';
-  if (!fromPop) { ignorePop++; history.back(); }
+  if (!fromPop) history.back();
 }
 function conferma(titolo, testo, ok = 'Conferma', danger = false) {
   return new Promise(res => {
-    sheetOk = () => { res(true); return true; };
+    sheetOk = () => { attendiNav().then(() => res(true)); return true; };
     apriSheet(titolo, `<p style="margin:4px 0 8px;font-size:15px;color:var(--muted);text-align:center">${testo}</p>`,
       `<button class="btn ghost" data-a="chiudi">Annulla</button><button class="btn ${danger ? 'danger' : ''}" data-a="ok">${ok}</button>`);
     const prev = $('#sheet').querySelector('.sheet-bg');
@@ -1134,7 +1151,8 @@ function formTerapia(t, pid) {
         q = (c || 0) * uc + (sf || 0);
       }
       const pre = !modoApertura(dati) && !!document.querySelector('#box-pre [data-pre].on');
-      const nt = Object.assign({ id: uid(), pid, stato: 'attiva', scortaBase: q, dataBase: pre ? oggi0(new Date(now)) - 1 : now, riordino: null, creato: now }, dati);
+      const nt = Object.assign({ id: uid(), pid, stato: 'attiva', scortaBase: q, dataBase: now, riordino: null, creato: now }, dati);
+      if (pre) nt.dataBase = basePre(nt, now);
       if (pre) extra.pre = true;
       db.terapie.push(nt); mov(nt.id, 'iniziale', Object.assign({ q }, extra));
       toast('Terapia aggiunta');
@@ -1233,8 +1251,8 @@ function formConta(t) {
 function registraConta(t, q, now, sessione, extra, pre) {
   const st = stima(t, now); const qEff = pre ? q - qtaOggiPassata(t, now) : q;
   mov(t.id, 'inventario', Object.assign({ q, stimaPrima: st, diff: qEff - Math.max(0, st), sessione: sessione || now }, pre ? { pre: true } : {}, extra || {}));
-  t.scortaBase = q; t.dataBase = pre ? oggi0(new Date(now)) - 1 : now;
-  db.impostazioni.ultimoInventario = sessione ? now : db.impostazioni.ultimoInventario;
+  t.scortaBase = q; t.dataBase = pre ? basePre(t, now) : now;
+  db.impostazioni.ultimoInventario = sessione ? sessione : db.impostazioni.ultimoInventario;
 }
 function formCorreggi(t) {
   const f = FORME[t.forma] || FORME.altro; let segno = -1;
@@ -1303,7 +1321,7 @@ const A = {
   eliminaPersona: async id => {
     const p = persona(id); const n = db.terapie.filter(t => t.pid === id).length;
     chiudiSheet();
-    await new Promise(r => setTimeout(r, 60));
+    await attendiNav();
     if (!await conferma('Eliminare ' + p.nome + '?', `Verranno cancellate anche ${n} terapie e tutto il loro storico. Non si può annullare.`, 'Elimina', true)) return;
     const tids = new Set(db.terapie.filter(t => t.pid === id).map(t => t.id));
     db.terapie = db.terapie.filter(t => t.pid !== id); db.movimenti = db.movimenti.filter(m => !tids.has(m.tid));
@@ -1363,10 +1381,10 @@ const A = {
   salvaInventario: async () => {
     const rows = [...document.querySelectorAll('#inv-list .inv')].map(el => ({ el, q: invRow(el) })).filter(r => r.q != null);
     if (!rows.length) { toast('Non hai inserito nessun conteggio'); return; }
-    const diff = rows.filter(r => { const t = terapia(r.el.dataset.tid); return Math.abs(r.q - (r.el._pre ? qtaOggiPassata(t) : 0) - Math.max(0, stima(t))) >= (modoApertura(t) ? 1 : .25); }).length;
+    const diff = rows.filter(r => { const t = terapia(r.el.dataset.tid), ts = contoTs(t.id); return Math.abs(r.q - (r.el._pre ? qtaOggiPassata(t, ts) : 0) - Math.max(0, stima(t, ts))) >= (modoApertura(t) ? 1 : .25); }).length;
     if (!await conferma('Salvare l\'inventario?', `${rows.length} ${rows.length === 1 ? 'farmaco contato' : 'farmaci contati'}${diff ? `, ${diff} con differenze rispetto alla stima` : ', tutto torna'}. Le scorte ripartiranno dai valori contati.`, 'Salva')) return;
     const now = Date.now();
-    for (const r of rows) { registraConta(terapia(r.el.dataset.tid), r.q, now, now, r.el._extra, r.el._pre); if (bozza) delete bozza.righe[r.el.dataset.tid]; }
+    for (const r of rows) { registraConta(terapia(r.el.dataset.tid), r.q, contoTs(r.el.dataset.tid), now, r.el._extra, r.el._pre); if (bozza) delete bozza.righe[r.el.dataset.tid]; }
     if (bozza && !Object.keys(bozza.righe).length) bozza = null;
     scriviBozza();
     db.impostazioni.ultimoInventario = now;
@@ -1403,7 +1421,7 @@ const A = {
   importa: () => { const i = $('#file-imp'); i.value = ''; i.onchange = importaFile; i.click(); },
   reset: async () => {
     if (!await conferma('Cancellare tutto?', 'Persone, terapie e storico di questo telefono verranno eliminati. Fai prima un backup se ti serve.', 'Cancella tutto', true)) return;
-    db = migra(nuovoDb()); salva(); applicaTema(); tab('home'); toast('Dati cancellati');
+    db = migra(nuovoDb()); bozza = null; scriviBozza(); salva(); applicaTema(); tab('home'); toast('Dati cancellati');
   }
 };
 async function importaFile(e) {
@@ -1412,7 +1430,7 @@ async function importaFile(e) {
     const d = JSON.parse(await f.text());
     if (!Array.isArray(d.persone) || !Array.isArray(d.terapie)) throw new Error('formato');
     if (!await conferma('Ripristinare il backup?', `${d.persone.length} persone e ${d.terapie.length} terapie sostituiranno i dati attuali di questo telefono.`, 'Ripristina', true)) return;
-    db = migra(d); salva(); applicaTema(); tab('home'); toast('Backup ripristinato');
+    db = migra(d); bozza = null; scriviBozza(); salva(); applicaTema(); tab('home'); toast('Backup ripristinato');
   } catch { toast('File non valido'); }
 }
 
@@ -1424,12 +1442,12 @@ document.addEventListener('click', e => {
     inp.value = fmtN(val); inp.dispatchEvent(new Event('input', { bubbles: true })); return;
   }
   const pr = e.target.closest('[data-pre]');
-  if (pr) { pr.classList.toggle('on'); const r = pr.closest('.inv'); if (r) { invRow(r); bozzaRiga(r); } else document.getElementById('sh-b')?.dispatchEvent(new Event('input')); return; }
+  if (pr) { pr.classList.toggle('on'); const r = pr.closest('.inv'); if (r) { bozzaRiga(r); invRow(r); } else document.getElementById('sh-b')?.dispatchEvent(new Event('input')); return; }
   const el = e.target.closest('[data-a]'); if (!el) return;
   const fn = A[el.dataset.a]; if (fn) { e.preventDefault(); fn(el.dataset.id, el, e); }
 });
-document.addEventListener('input', e => { const r = e.target.closest('.inv'); if (r) { invRow(r); bozzaRiga(r); } });
-document.addEventListener('change', e => { const r = e.target.closest('.inv'); if (r) { invRow(r); bozzaRiga(r); } });
+document.addEventListener('input', e => { const r = e.target.closest('.inv'); if (r) { bozzaRiga(r); invRow(r); } });
+document.addEventListener('change', e => { const r = e.target.closest('.inv'); if (r) { bozzaRiga(r); invRow(r); } });
 
 /* ---------- bozza inventario: salvata a ogni modifica, sopravvive a schermo spento e chiusura dell'app ---------- */
 let bozza = null, bozzaTimer = null;
@@ -1437,7 +1455,12 @@ function bozzaN() { return bozza ? Object.keys(bozza.righe).filter(id => { const
 function scriviBozza() { clearTimeout(bozzaTimer); bozzaTimer = null; return IDB.set('bozzaInv', bozza).catch(() => {}); }
 function bozzaRiga(el) {
   const g = sel => (el.querySelector(sel)?.value || '').trim();
-  const r = { c: g('[data-c]'), s: g('[data-s]'), o: g('[data-o]'), pre: !!el.querySelector('[data-pre].on') };
+  const r = { c: g('[data-c]'), s: g('[data-s]'), o: g('[data-o]'), pre: !!el.querySelector('[data-pre].on'), ts: Date.now() };
+  const chip = el.querySelector('[data-pre]'), nuovo = document.createElement('div');
+  nuovo.innerHTML = preChip(terapia(el.dataset.tid), r.ts);
+  if ((chip?.textContent || '') !== nuovo.textContent) {   // nel frattempo è passata un'altra dose
+    chip?.remove(); r.pre = false; if (nuovo.firstElementChild) el.appendChild(nuovo.firstElementChild);
+  }
   if (!bozza) bozza = { ts: Date.now(), righe: {} };
   if (!r.c && !r.s && !r.o) delete bozza.righe[el.dataset.tid]; else bozza.righe[el.dataset.tid] = r;
   bozza.ts = Date.now();
@@ -1513,6 +1536,7 @@ addEventListener('pagehide', () => { if (bozzaTimer) scriviBozza(); });
   try { bozza = (await IDB.get('bozzaInv')) || null; } catch {}
   let agg = null;
   try { agg = sessionStorage.getItem('dopoAgg'); sessionStorage.removeItem('dopoAgg'); } catch {}
+  if (history.state && history.state.d) history.go(-history.state.d);   // riavvio con schermate aperte: riparte dalla base
   if (agg && TABS.some(x => x[0] === agg)) view = { name: agg };
   applicaTema(); render(); aggiornaBadge(); registraSW();
   if (agg) toast('App aggiornata');
