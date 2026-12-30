@@ -823,7 +823,7 @@ function vAltro() {
     <button class="set" data-a="reset"><div class="si" style="background:var(--red-soft);color:var(--red)">${ic('trash','s')}</div><div class="bx"><b style="color:var(--red)">Cancella tutti i dati</b><small>Persone, terapie e storico</small></div></button>
   </div>
   <input type="file" id="file-imp" accept="application/json,.json" hidden>
-  <p class="foot-note">Farmacia · v1.8<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
+  <p class="foot-note">Farmacia · v1.8.1<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
   return h;
 }
 
@@ -928,7 +928,7 @@ const GUIDA = [
     <p>Su un telefono nuovo installi l'app e usi <b>Ripristina backup</b>.</p>`],
   ['bell', 'Notifiche e aggiornamenti', `
     <p>In <b>Altro → Avvisi scorte</b> attivi la notifica dei farmaci da riordinare e il numero sull'icona. Il controllo in background lo decide Android, quindi può arrivare con un po' di ritardo.</p>
-    <p>Quando esce una nuova versione, all'apertura (o quando torni sull'app) compare <b>"Nuova versione disponibile"</b>: tocca <b>Aggiorna</b>. I dati restano.</p>
+    <p>L'app <b>si aggiorna da sola</b>: controlla se c'è una nuova versione quando la apri o ci torni sopra, e la applica appena non stai compilando nulla. Alla fine compare "App aggiornata". Se sei in un'altra schermata puoi anche toccare <b>Aggiorna</b> nell'avviso. I dati restano. Serve la connessione.</p>
     <p>La versione installata è indicata in fondo alla schermata <b>Altro</b>.</p>`]
 ];
 function vGuida() {
@@ -1467,24 +1467,42 @@ async function registraControllo() {
     if (st.state === 'granted') await reg.periodicSync.register('controllo-scorte', { minInterval: 12 * 3600 * 1000 });
   } catch {}
 }
-let swReg = null;
+let swReg = null, aggInCorso = false;
+/* Aggiornamento automatico: si applica da solo quando non si sta compilando nulla */
+async function applicaAggiornamento(forza) {
+  const w = swReg && swReg.waiting;
+  if (!w || aggInCorso || !navigator.serviceWorker.controller) return;
+  if (!forza && (sheetOpen || (!document.hidden && view.name !== 'home'))) return;
+  aggInCorso = true;
+  try {
+    clearTimeout(saveTimer); await IDB.set('stato', db); await scriviBozza();   // niente va perso con il riavvio
+    sessionStorage.setItem('dopoAgg', stack.length ? stack[0].name : view.name);
+  } catch (e) { aggInCorso = false; return; }
+  if (!forza && sheetOpen) { aggInCorso = false; return; }
+  w.postMessage('skipWaiting');
+}
+function nuovaVersione() {
+  applicaAggiornamento();
+  if (!aggInCorso) toast('Nuova versione pronta', 'Aggiorna', () => applicaAggiornamento(true));
+}
 function registraSW() {
   if (!('serviceWorker' in navigator)) return;
+  let avevaSW = !!navigator.serviceWorker.controller, ricaricato = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!avevaSW) { avevaSW = true; return; }   // prima installazione: nessun riavvio
+    if (!ricaricato) { ricaricato = true; location.reload(); }
+  });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
     swReg = reg;
-    reg.addEventListener('updatefound', () => {
-      const w = reg.installing;
-      w?.addEventListener('statechange', () => {
-        if (w.state === 'installed' && navigator.serviceWorker.controller) toast('Nuova versione disponibile', 'Aggiorna', () => w.postMessage('skipWaiting'));
-      });
-    });
+    if (reg.waiting) nuovaVersione();   // scaricata in precedenza ma mai applicata
+    const segui = w => w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) nuovaVersione(); });
+    segui(reg.installing);
+    reg.addEventListener('updatefound', () => segui(reg.installing));
     if (db.impostazioni.notifiche) registraControllo();
   }).catch(() => {});
-  let ricaricato = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!ricaricato) { ricaricato = true; location.reload(); } });
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { if (bozzaTimer) scriviBozza(); return; }   // schermo spento / app in background: scrive subito la bozza
+  if (document.hidden) { if (bozzaTimer) scriviBozza(); if (db) applicaAggiornamento(); return; }   // schermo spento / app in background: scrive subito la bozza
   if (db) { render(); aggiornaBadge(); swReg?.update().catch(() => {}); }
 });
 addEventListener('pagehide', () => { if (bozzaTimer) scriviBozza(); });
@@ -1493,7 +1511,11 @@ addEventListener('pagehide', () => { if (bozzaTimer) scriviBozza(); });
   try { db = await IDB.get('stato'); } catch {}
   db = migra(db || nuovoDb());
   try { bozza = (await IDB.get('bozzaInv')) || null; } catch {}
+  let agg = null;
+  try { agg = sessionStorage.getItem('dopoAgg'); sessionStorage.removeItem('dopoAgg'); } catch {}
+  if (agg && TABS.some(x => x[0] === agg)) view = { name: agg };
   applicaTema(); render(); aggiornaBadge(); registraSW();
+  if (agg) toast('App aggiornata');
   try { navigator.storage?.persist?.(); } catch {}
 })();
 </script>
