@@ -423,6 +423,7 @@ function render() {
   $('#tabs').innerHTML = TABS.map(([k, i, l]) => `<button class="${att === k ? 'on' : ''}" data-a="tab" data-id="${k}"><span class="pb">${ic(i)}</span>${l}${k === 'riordino' && nDa ? `<span class="nb">${nDa}</span>` : ''}</button>`).join('');
   const fn = { home: vHome, persone: vPersone, persona: vPersona, terapia: vTerapia, riordino: vRiordino, inventario: vInventario, altro: vAltro, guida: vGuida, scheda: vScheda }[view.name] || vHome;
   $('#app').innerHTML = fn();
+  if (view.name === 'inventario') document.querySelectorAll('#inv-list .inv').forEach(el => invRow(el));
 }
 function header(title, sub, opts = {}) {
   return `<header class="top ${opts.small ? 'small' : ''}">
@@ -515,6 +516,7 @@ function vHome() {
     const scaduto = m.scadenza < now;
     banners.push(`<div class="banner ${scaduto ? 'red' : ''}"><div class="bi">${ic('hourglass')}</div><div class="bx"><b>${esc(t.nome)}${p ? ' · ' + esc(p.nome) : ''}</b><span class="muted">Confezione caricata il ${fmtD(m.data)} ${scaduto ? 'scaduta' : 'scade'} il ${fmtD(m.scadenza, true)}</span></div><button class="btn sm ghost" data-a="lottoOk" data-id="${m.id}">Ok</button></div>`);
   }
+  if (bozzaN()) banners.push(`<button class="banner blue" data-a="tab" data-id="inventario"><div class="bi">${ic('count')}</div><div class="bx"><b>Inventario lasciato a metà</b><span class="muted">${bozzaN()} farmaci già contati · tocca per riprendere</span></div>${ic('right')}</button>`);
   const giorniBk = imp.ultimoBackup ? (now - imp.ultimoBackup) / DAY : Infinity;
   if (db.terapie.length && giorniBk > 30) {
     banners.push(`<button class="banner blue" data-a="tab" data-id="altro"><div class="bi">${ic('down')}</div><div class="bx"><b>Fai un backup</b><span class="muted">I dati sono solo su questo telefono${imp.ultimoBackup ? ' · ultimo ' + rel(imp.ultimoBackup) : ''}</span></div>${ic('right')}</button>`);
@@ -745,14 +747,16 @@ function vInventario() {
   h += `<div class="card" style="font-size:13.5px;display:flex;gap:12px"><div class="bi" style="width:36px;height:36px;border-radius:11px;background:var(--pri-soft);color:var(--pri);display:grid;place-items:center;flex:none">${ic('info','s')}</div><div>Conta le confezioni intere e le unità sfuse di ogni farmaco (per i flaconi con validità: quelli chiusi e la data di apertura di quello in uso). L'app confronta il conteggio con la stima, segna la differenza e riparte dal dato reale. Lascia vuoto quello che non conti.</div></div>`;
   if (db.persone.length > 1) h += `<div class="chips"><button class="chip ${invFiltro === 'tutti' ? 'on' : ''}" data-a="invFiltro" data-id="tutti">Tutti</button>` + db.persone.map(p => `<button class="chip ${invFiltro === p.id ? 'on' : ''}" data-a="invFiltro" data-id="${p.id}"><span class="dot" style="--c:${p.colore}"></span>${esc(p.nome)}</button>`).join('') + `</div>`;
   const ord = ts.slice().sort((a, b) => (persona(a.pid)?.nome || '').localeCompare(persona(b.pid)?.nome || '') || a.nome.localeCompare(b.nome));
+  const nb = bozzaN();
+  if (nb) h += `<div class="banner blue" style="margin-top:12px"><div class="bi">${ic('check')}</div><div class="bx"><b>Inventario in corso</b><span class="muted">${nb} ${nb === 1 ? 'farmaco compilato' : 'farmaci compilati'}, salvati in automatico alle ${new Date(bozza.ts).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}${oggi0(new Date(bozza.ts)) !== oggi0() ? ' del ' + fmtD(bozza.ts) : ''}. Puoi uscire e riprendere quando vuoi.</span></div><button class="btn sm ghost" data-a="svuotaBozza">Ricomincia</button></div>`;
   h += `<div class="sec">Da contare <small>${ord.length}</small></div><div class="stack" id="inv-list">` + ord.map(t => {
-    const p = persona(t.pid); const s = stima(t, now);
+    const p = persona(t.pid); const s = stima(t, now); const b = (bozza && bozza.righe[t.id]) || {};
     return `<div class="inv" data-tid="${t.id}"><div class="inv-top"><div><div class="nm">${esc(t.nome)} ${t.dosaggio ? `<span class="muted" style="font-weight:400;font-size:13px">${esc(t.dosaggio)}</span>` : ''}</div>
       <div class="ds">${p ? esc(p.nome) + ' · ' : ''}stima ${scortaTxt(t, s)}${t.stato === 'sospesa' ? ' · sospesa' : ''}</div></div><span class="tag" data-diff>—</span></div>
-      ${modoApertura(t) ? `<div class="inv-in2"><input class="inp" inputmode="numeric" placeholder="0" data-c><input class="inp" type="date" data-o></div>
+      ${modoApertura(t) ? `<div class="inv-in2"><input class="inp" inputmode="numeric" placeholder="0" data-c value="${esc(b.c || '')}"><input class="inp" type="date" data-o value="${esc(b.o || '')}"></div>
       <div class="inv-lb2"><span>${flacone(t) ? 'flaconi chiusi' : 'confezioni chiuse'}</span><span>${flacone(t) ? 'aperto' : 'aperta'} il (vuoto se nessuno)</span></div><div data-tot hidden></div></div>`
-      : `<div class="inv-in"><input class="inp" inputmode="numeric" placeholder="0" data-c><span>× ${fmtN(t.unitaConf || 1)} +</span><input class="inp" inputmode="decimal" placeholder="0" data-s><span>=</span><div class="eq" data-tot>—</div></div>
-      <div class="inv-lb"><span>confezioni</span><span></span><span>sfuse</span><span></span><span>${esc(FORME[t.forma]?.p || 'unità')}</span></div>${preChip(t, now)}</div>`}`;
+      : `<div class="inv-in"><input class="inp" inputmode="numeric" placeholder="0" data-c value="${esc(b.c || '')}"><span>× ${fmtN(t.unitaConf || 1)} +</span><input class="inp" inputmode="decimal" placeholder="0" data-s value="${esc(b.s || '')}"><span>=</span><div class="eq" data-tot>—</div></div>
+      <div class="inv-lb"><span>confezioni</span><span></span><span>sfuse</span><span></span><span>${esc(FORME[t.forma]?.p || 'unità')}</span></div>${preChip(t, now, !!b.pre)}</div>`}`;
   }).join('') + `</div><button class="btn block" style="margin-top:14px" data-a="salvaInventario">${ic('check')} Salva inventario</button>`;
 
   // storico
@@ -819,7 +823,7 @@ function vAltro() {
     <button class="set" data-a="reset"><div class="si" style="background:var(--red-soft);color:var(--red)">${ic('trash','s')}</div><div class="bx"><b style="color:var(--red)">Cancella tutti i dati</b><small>Persone, terapie e storico</small></div></button>
   </div>
   <input type="file" id="file-imp" accept="application/json,.json" hidden>
-  <p class="foot-note">Farmacia · v1.7.2<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
+  <p class="foot-note">Farmacia · v1.8<br>I dati restano solo su questo telefono, non vengono inviati a nessun server.<br>Le stime si basano sulla posologia inserita: non sostituiscono le indicazioni del medico.</p>`;
   return h;
 }
 
@@ -900,6 +904,7 @@ const GUIDA = [
   ['count', 'Inventario', `
     <p>Ogni tanto conta quello che c'è davvero in casa: confezioni intere e unità sfuse. L'app te lo ricorda periodicamente.</p>
     <p>L'app mostra subito la differenza rispetto alla stima: <span class="tag green">Torna</span>, <span class="tag blue">+ in più</span> o <span class="tag red">− in meno</span>. Quando salvi, riparte dai numeri contati.</p>
+    <p>Puoi interrompere quando vuoi: quello che scrivi viene <b>salvato in automatico</b>, anche se lo schermo si spegne o chiudi l'app, e lo ritrovi alla riapertura (in Oggi compare "Inventario lasciato a metà"). Le scorte cambiano solo quando premi <b>Salva inventario</b>. <b>Ricomincia</b> cancella i conteggi non salvati.</p>
     <p>Le righe lasciate <b>vuote vengono saltate</b>: puoi contare anche un solo farmaco. Per un farmaco solo c'è anche <b>Conta scorta</b> nella sua scheda.</p>
     <p>Se conti <b>dopo l'orario di una dose che però non è ancora stata presa</b> (es. alle 21 per la pastiglia della sera), spunta <b>Contato prima di prendere la dose…</b>: la scorta scalerà anche quella. La stessa spunta c'è quando aggiungi un nuovo farmaco.</p>
     <p>Per piccoli aggiustamenti (una dose in più, una compressa persa) usa <b>Correggi</b>.</p>`],
@@ -1361,9 +1366,15 @@ const A = {
     const diff = rows.filter(r => { const t = terapia(r.el.dataset.tid); return Math.abs(r.q - (r.el._pre ? qtaOggiPassata(t) : 0) - Math.max(0, stima(t))) >= (modoApertura(t) ? 1 : .25); }).length;
     if (!await conferma('Salvare l\'inventario?', `${rows.length} ${rows.length === 1 ? 'farmaco contato' : 'farmaci contati'}${diff ? `, ${diff} con differenze rispetto alla stima` : ', tutto torna'}. Le scorte ripartiranno dai valori contati.`, 'Salva')) return;
     const now = Date.now();
-    for (const r of rows) registraConta(terapia(r.el.dataset.tid), r.q, now, now, r.el._extra, r.el._pre);
+    for (const r of rows) { registraConta(terapia(r.el.dataset.tid), r.q, now, now, r.el._extra, r.el._pre); if (bozza) delete bozza.righe[r.el.dataset.tid]; }
+    if (bozza && !Object.keys(bozza.righe).length) bozza = null;
+    scriviBozza();
     db.impostazioni.ultimoInventario = now;
     salva(); render(); scrollTo(0, 0); toast('Inventario salvato');
+  },
+  svuotaBozza: async () => {
+    if (!await conferma('Ricominciare l\'inventario?', 'I conteggi non ancora salvati verranno cancellati.', 'Ricomincia', true)) return;
+    bozza = null; scriviBozza(); render();
   },
   setNum: id => formNumero(id),
   orari: () => formOrari(),
@@ -1413,11 +1424,26 @@ document.addEventListener('click', e => {
     inp.value = fmtN(val); inp.dispatchEvent(new Event('input', { bubbles: true })); return;
   }
   const pr = e.target.closest('[data-pre]');
-  if (pr) { pr.classList.toggle('on'); const r = pr.closest('.inv'); if (r) invRow(r); else document.getElementById('sh-b')?.dispatchEvent(new Event('input')); return; }
+  if (pr) { pr.classList.toggle('on'); const r = pr.closest('.inv'); if (r) { invRow(r); bozzaRiga(r); } else document.getElementById('sh-b')?.dispatchEvent(new Event('input')); return; }
   const el = e.target.closest('[data-a]'); if (!el) return;
   const fn = A[el.dataset.a]; if (fn) { e.preventDefault(); fn(el.dataset.id, el, e); }
 });
-document.addEventListener('input', e => { const r = e.target.closest('.inv'); if (r) invRow(r); });
+document.addEventListener('input', e => { const r = e.target.closest('.inv'); if (r) { invRow(r); bozzaRiga(r); } });
+document.addEventListener('change', e => { const r = e.target.closest('.inv'); if (r) { invRow(r); bozzaRiga(r); } });
+
+/* ---------- bozza inventario: salvata a ogni modifica, sopravvive a schermo spento e chiusura dell'app ---------- */
+let bozza = null, bozzaTimer = null;
+function bozzaN() { return bozza ? Object.keys(bozza.righe).filter(id => { const t = terapia(id); return t && t.stato !== 'conclusa'; }).length : 0; }
+function scriviBozza() { clearTimeout(bozzaTimer); bozzaTimer = null; return IDB.set('bozzaInv', bozza).catch(() => {}); }
+function bozzaRiga(el) {
+  const g = sel => (el.querySelector(sel)?.value || '').trim();
+  const r = { c: g('[data-c]'), s: g('[data-s]'), o: g('[data-o]'), pre: !!el.querySelector('[data-pre].on') };
+  if (!bozza) bozza = { ts: Date.now(), righe: {} };
+  if (!r.c && !r.s && !r.o) delete bozza.righe[el.dataset.tid]; else bozza.righe[el.dataset.tid] = r;
+  bozza.ts = Date.now();
+  if (!Object.keys(bozza.righe).length) bozza = null;
+  clearTimeout(bozzaTimer); bozzaTimer = setTimeout(scriviBozza, 300);
+}
 
 /* ---------- toast ---------- */
 let toastT;
@@ -1457,11 +1483,16 @@ function registraSW() {
   let ricaricato = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (!ricaricato) { ricaricato = true; location.reload(); } });
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && db) { render(); aggiornaBadge(); swReg?.update().catch(() => {}); } });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (bozzaTimer) scriviBozza(); return; }   // schermo spento / app in background: scrive subito la bozza
+  if (db) { render(); aggiornaBadge(); swReg?.update().catch(() => {}); }
+});
+addEventListener('pagehide', () => { if (bozzaTimer) scriviBozza(); });
 
 (async function init() {
   try { db = await IDB.get('stato'); } catch {}
   db = migra(db || nuovoDb());
+  try { bozza = (await IDB.get('bozzaInv')) || null; } catch {}
   applicaTema(); render(); aggiornaBadge(); registraSW();
   try { navigator.storage?.persist?.(); } catch {}
 })();
